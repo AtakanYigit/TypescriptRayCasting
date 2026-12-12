@@ -1,448 +1,253 @@
-import {useLayoutEffect, useRef} from "react";
+import {useEffect, useLayoutEffect, useRef, useState} from "react";
+import {createRayCaster, DEFAULT_STEP, MIN_STEP, RayCaster} from "./engine";
+import IntensitySlider from "./IntensitySlider";
 import "./App.css";
 
-//Wikipedia Resource:
-//https://en.wikipedia.org/wiki/Line%E2%80%93line_intersection
+const GITHUB_URL   = "https://github.com/AtakanYigit/TypescriptRayCasting";
+const DRIFT_PERIOD = 12000; //ms for one loop of the idle light
+const DRAG_LEARNED = 24;    //px a finger has to drag before the touch hints fold away
+
+//Touch screens get the slider, the New map button and touch hints; the same test the portfolio uses
+const useMediaQuery = (query: string) => {
+    const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+    useEffect(() => {
+        const mediaQuery = window.matchMedia(query);
+        const onChange = () => setMatches(mediaQuery.matches);
+        mediaQuery.addEventListener("change", onChange);
+        onChange();
+        return () => mediaQuery.removeEventListener("change", onChange);
+    }, [query]);
+    return matches;
+}
+
+const ShuffleIcon = () => (
+    <svg viewBox = "0 0 24 24" width = "20" height = "20" fill = "none" stroke = "currentColor" strokeWidth = "2" strokeLinecap = "round" strokeLinejoin = "round" aria-hidden = "true">
+        <path d = "M16 3h5v5"/>
+        <path d = "M4 20 21 3"/>
+        <path d = "M21 16v5h-5"/>
+        <path d = "m15 15 6 6"/>
+        <path d = "M4 4l5 5"/>
+    </svg>
+);
+
+const ChevronIcon = () => (
+    <svg className = "touchInfo__chevron" viewBox = "0 0 24 24" width = "18" height = "18" fill = "none" stroke = "currentColor" strokeWidth = "2.4" strokeLinecap = "round" strokeLinejoin = "round" aria-hidden = "true">
+        <path d = "m6 15 6-6 6 6"/>
+    </svg>
+);
 
 const App = () => {
-    type point = {
-        x: number,
-        y: number
-    }
+    const canvasRef    = useRef<HTMLCanvasElement>(null);
+    const engineRef    = useRef<RayCaster | null>(null);
+    const stopDriftRef = useRef<(() => void) | null>(null);
+    const isTouchUI    = useMediaQuery("(hover: none)");
+    const [hintsOpen, setHintsOpen] = useState(true);
 
-    //-----------------------CLASSES-----------------------//
-    class boundary{
-        startingPoint: point
-        endingPoint: point
-        thickness:number
+    useLayoutEffect(() => {
+        const canvas = canvasRef.current;
+        if(!canvas) return;
+        const engine = createRayCaster(canvas);
+        engineRef.current = engine;
 
-        constructor(x1:number, y1:number, x2:number, y2:number, thickness:number = 12){
-            this.startingPoint = {x: x1, y: y1};
-            this.endingPoint   = {x: x2, y: y2};
-            this.thickness     = thickness;
+        //-----------------------IDLE LIGHT-----------------------//
+        //Until the first touch or mouse move the light circles between the default walls,
+        //starting still at the centre and widening into its loop
+        let driftFrame = 0;
+        const driftStart = performance.now();
+        const drift = (now: number) => {
+            const elapsed = now - driftStart;
+            const angle   = (elapsed / DRIFT_PERIOD) * Math.PI * 2;
+            const ease    = Math.min(1, elapsed / 2000);
+            const grow    = ease * ease * (3 - 2 * ease);
+            const width   = canvas.clientWidth;
+            const height  = canvas.clientHeight;
+            const across  = Math.sin(angle) * 0.09 * Math.max(width, height) * grow;    //Between the walls
+            const along   = -Math.cos(angle) * 0.2 * Math.min(width, height) * grow;    //Along them
+            if(height > width) engine.setLight(width / 2 + along,  height / 2 + across);
+            else               engine.setLight(width / 2 + across, height / 2 + along);
+            driftFrame = requestAnimationFrame(drift);
         }
-    
-        draw(){
-            if(!ctx.current) return;
-            ctx.current.beginPath();
-            ctx.current.strokeStyle = "#FFF"
-            ctx.current.moveTo(this.startingPoint.x, this.startingPoint.y);
-            ctx.current.lineTo(this.endingPoint.x, this.endingPoint.y);
-            ctx.current.lineWidth = this.thickness;
-            ctx.current.stroke();
+        const stopDrift = () => {
+            cancelAnimationFrame(driftFrame);
+            driftFrame = 0;
         }
-    }
-    
-    class ray{
-        startingPoint: point
-        endingPoint: point
-        angle: number
-        length: number
-        thickness: number
-        isReflectingRay: boolean
-        closestIntersection: {x:number, y:number, distance:number, wall:boundary} | null
+        if(!window.matchMedia("(prefers-reduced-motion: reduce)").matches){
+            driftFrame = requestAnimationFrame(drift);
+        }
+        stopDriftRef.current = stopDrift;
 
-        constructor(x: number, y: number, angle: number, thickness: number = 1, isReflectingRay: boolean = false){
-            //To Prevent Ray From Starting Inside A Wall            
-            const deltaX = 6 * Math.cos(angle * (Math.PI / 180));
-            const deltaY = 6 * Math.sin(angle * (Math.PI / 180));
-            this.length              = 2 * (window.innerWidth < window.innerHeight ? window.innerWidth : window.innerHeight);
-            this.startingPoint       = {x: x + deltaX, y: y + deltaY};
-            this.angle               = angle;
-            this.endingPoint         = {x: 0, y: 0};
-            this.endingPoint.x       = this.startingPoint.x + Math.cos(this.angle * Math.PI / 180)*this.length;
-            this.endingPoint.y       = this.startingPoint.y - Math.sin(this.angle * Math.PI / 180)*this.length;
-            this.thickness           = thickness;
-            this.isReflectingRay     = isReflectingRay;
-            this.closestIntersection = null;
+        //-----------------------MOUSE (DENSITY) RAMP-----------------------//
+        //Held down: a tenth of a degree closer every 20ms, down to MIN_STEP; released: back to DEFAULT_STEP
+        let densityInterval: number | undefined;
+        let mouseHeld = false;
+        const rampTo = (target: number) => {
+            clearInterval(densityInterval);
+            densityInterval = window.setInterval(() => {
+                const step = engine.getStep();
+                if(step > target){
+                    engine.setStep(Math.max(target, Math.round((step - 0.1) * 10) / 10));
+                }else if(step < target){
+                    engine.setStep(Math.min(target, Math.round((step + 0.1) * 10) / 10));
+                }else{
+                    clearInterval(densityInterval);
+                }
+            }, 20);
         }
 
-        draw(){
-            if(!ctx.current) return;
-            ctx.current.beginPath();
-            ctx.current.moveTo(this.startingPoint.x, this.startingPoint.y);
-            ctx.current.lineTo(this.endingPoint.x, this.endingPoint.y);
-            ctx.current.lineWidth = this.thickness;
-            ctx.current.stroke();
+        //-----------------------POINTER INPUT-----------------------//
+        //Mouse: the light follows the cursor, holding a button adds rays.
+        //Touch and pen: the light sits under the first finger and follows it.
+        let touchId: number | null = null;
+        let touchStartX = 0;
+        let touchStartY = 0;
+        let touchDragged = false;
+        let hintsLearned = false;
+
+        const moveLight = (e: PointerEvent) => {
+            const rect = canvas.getBoundingClientRect();
+            engine.setLight(e.clientX - rect.left, e.clientY - rect.top);
         }
-    
-        drawIntersect(IntersectX:number, IntersectY:number){
-            if(!ctx.current) return;
-            this.endingPoint.x = IntersectX;
-            this.endingPoint.y = IntersectY;
-            ctx.current.beginPath();
-            ctx.current.moveTo(this.startingPoint.x, this.startingPoint.y);
-            ctx.current.lineTo(this.endingPoint.x, this.endingPoint.y);
-            ctx.current.lineWidth = this.thickness;
-            ctx.current.stroke();
+
+        const onPointerDown = (e: PointerEvent) => {
+            stopDrift();
+            if(e.pointerType === "mouse"){
+                moveLight(e);
+                canvas.setPointerCapture(e.pointerId);
+                mouseHeld = true;
+                rampTo(MIN_STEP);
+                return;
+            }
+            if(touchId !== null) return;
+            touchId      = e.pointerId;
+            touchStartX  = e.clientX;
+            touchStartY  = e.clientY;
+            touchDragged = false;
+            canvas.setPointerCapture(e.pointerId);
+            moveLight(e);
         }
-        
-        update(mouseXPos:number, mouseYPos:number){
-            if(!this.isReflectingRay){
-                this.startingPoint.x = mouseXPos;
-                this.startingPoint.y = mouseYPos;
-                this.endingPoint.x = this.endingPoint.x + Math.cos(this.angle * Math.PI / 180)*this.length;
-                this.endingPoint.y = this.endingPoint.y - Math.sin(this.angle * Math.PI / 180)*this.length;
+
+        const onPointerMove = (e: PointerEvent) => {
+            if(e.pointerType === "mouse"){
+                stopDrift();
+                moveLight(e);
+                return;
+            }
+            if(e.pointerId !== touchId) return;
+            moveLight(e);
+            if(Math.hypot(e.clientX - touchStartX, e.clientY - touchStartY) > DRAG_LEARNED) touchDragged = true;
+        }
+
+        const onPointerEnd = (e: PointerEvent) => {
+            if(e.pointerType === "mouse"){
+                if(mouseHeld){
+                    mouseHeld = false;
+                    rampTo(DEFAULT_STEP);
+                }
+                return;
+            }
+            if(e.pointerId !== touchId) return;
+            touchId = null;
+            //They've dragged the light once: fold the hints down to the title
+            if(touchDragged && !hintsLearned){
+                hintsLearned = true;
+                setHintsOpen(false);
             }
         }
-    }
 
-    //-----------------------SETTINGS-----------------------//
-    let defaultDensity = 4;
-    let lightDensity   = 4;
-    let maxDensity     = 0.15;
-    // let defaultDensity = 1.5;
-    // let lightDensity   = 1.5;
-    // let maxDensity     = 0.2;
-
-    //-----------------------VARIABLES-----------------------//
-    let mouseX = 0
-    let mouseY = 0
-    let rays:ray[]             = [];
-    let reflectingRays: ray[]  = [];
-    let boundaries: boundary[] = [];
-    
-    //-----------------------CANVAS SETUP-----------------------//
-    const ctx = useRef<CanvasRenderingContext2D | null>(null);
-
-    useLayoutEffect(() => {    
-        const canvas = document.getElementById('canvas') as HTMLCanvasElement;
-        ctx.current = canvas.getContext('2d');
-      
-        canvas.width = window.innerWidth;
-        canvas.height = window.innerHeight;
-      
-        if(!ctx.current) return;
-        
-        ctx.current.fillStyle = "#161616";
-        ctx.current.fillRect(0, 0, canvas.width, canvas.height);
-        
-        boundaries = [];
-                    
-        //Creating Boundaries       (x1,    y1,     x2,     y2)
-        boundaries.push(new boundary(700,   200,    700,    800));
-        boundaries.push(new boundary(1200,  200,    1200,   800));
-
-        //Test Boundaries
-        // boundaries.push(new boundary(0,  1100, 1900,   1100));
-        // boundaries.push(new boundary(100,  0, 100,   1400));
-
-        refresh();
-        const resizeHandler = () => {
-            if(!canvas || !ctx?.current) return;
-            canvas.width    = window.innerWidth;
-            canvas.height   = window.innerHeight;
-            ctx.current.fillStyle   = "#161616";
-            ctx.current.fillRect(0, 0, canvas.width, canvas.height);
-        };
-
-        const contextPrevent = (e:MouseEvent) => {
+        //--------------KEYBOARD (RANDOM WALL GENERATION)--------------//
+        const onKeyDown = (e: KeyboardEvent) => {
+            if(e.key !== " " && e.code !== "Space") return;
+            //Space on a focused button or the slider belongs to that control
+            if(e.target instanceof Element && e.target.closest("button, a, [role='slider']")) return;
             e.preventDefault();
-        };
+            if(e.repeat) return;
+            stopDrift();
+            engine.newMap();
+        }
 
-        window.addEventListener("keydown",     spaceBarDown);
-        window.addEventListener("keyup",       spaceBarUp);
-        window.addEventListener("resize",      resizeHandler);
-        window.addEventListener("contextmenu", contextPrevent);
+        //Leaving the tab while the mouse is held would leave the rays stuck dense
+        const onVisibilityChange = () => {
+            if(document.hidden && mouseHeld){
+                mouseHeld = false;
+                clearInterval(densityInterval);
+                engine.setStep(DEFAULT_STEP);
+            }
+        }
+
+        const contextPrevent = (e: MouseEvent) => {
+            e.preventDefault();
+        }
+
+        canvas.addEventListener("pointerdown",   onPointerDown);
+        canvas.addEventListener("pointermove",   onPointerMove);
+        canvas.addEventListener("pointerup",     onPointerEnd);
+        canvas.addEventListener("pointercancel", onPointerEnd);
+        window.addEventListener("keydown",       onKeyDown);
+        window.addEventListener("contextmenu",   contextPrevent);
+        document.addEventListener("visibilitychange", onVisibilityChange);
         return () => {
-            window.removeEventListener("keydown",     spaceBarDown);
-            window.removeEventListener("keyup",       spaceBarUp);
-            window.removeEventListener("resize",      resizeHandler);
-            window.removeEventListener("contextmenu", contextPrevent);
+            stopDrift();
+            clearInterval(densityInterval);
+            canvas.removeEventListener("pointerdown",   onPointerDown);
+            canvas.removeEventListener("pointermove",   onPointerMove);
+            canvas.removeEventListener("pointerup",     onPointerEnd);
+            canvas.removeEventListener("pointercancel", onPointerEnd);
+            window.removeEventListener("keydown",       onKeyDown);
+            window.removeEventListener("contextmenu",   contextPrevent);
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+            engine.destroy();
+            engineRef.current = null;
         }
     }, []);
-        
-    //-----------------------CLEAR SCREEN-----------------------//
-    const clearScreen = () =>{
-        const canvas = document.getElementById('canvas') as HTMLCanvasElement;
-        if(!canvas || !ctx?.current) return;
-        
-        ctx.current.beginPath();
-        ctx.current.fillRect(0, 0, window.innerWidth, window.innerHeight);
-        ctx.current.clearRect(0, 0, canvas.width, canvas.height);
 
-        ctx.current.beginPath();
-        ctx.current.fillStyle   = "#161616";
-        ctx.current.fillRect(0, 0, canvas.width, canvas.height);
-        
-        rays = [];
-        reflectingRays = [];
+    const newMap = () => {
+        stopDriftRef.current?.();
+        engineRef.current?.newMap();
+        navigator.vibrate?.(10);
     }
 
-    //-----------------------CALCULATE INTERSECTIONS-----------------------//
-    const getIntersectionPoint = (line1StartingPoint:point, line1EndingPoint:point, line2StartingPoint:point, line2EndingPoint:point) =>{
-        let x1 = line1StartingPoint.x;
-        let y1 = line1StartingPoint.y;
-        let x2 = line1EndingPoint.x;
-        let y2 = line1EndingPoint.y;
-        let x3 = line2StartingPoint.x;
-        let y3 = line2StartingPoint.y;
-        let x4 = line2EndingPoint.x;
-        let y4 = line2EndingPoint.y;
-        
-        let denom = (x1-x2) * (y3-y4) - (y1-y2) * (x3-x4);
-
-        if(Math.abs(denom) < 1e-6) return null;  //If denom is very close to 0 then ray and wall are parallel.
-
-        let t  = ((x1-x3) * (y3-y4) - (y1-y3) * (x3-x4)) / denom;
-        let u  = ((x1-x3) * (y1-y2) - (y1-y3) * (x1-x2)) / denom;
-        let Px = x1 + t * (x2-x1);
-        let Py = y1 + t * (y2-y1);
-
-        if(t > 0 && t < 1 && u > 0 && u < 1){
-            return {x: Px, y: Py};
-        }
-
-        return null;
-    }
-
-    type quadrant = 1|2|3|4;
-
-    // const getReflectAngle = (line1StartingPoint:point, line1EndingPoint:point, line2StartingPoint:point, line2EndingPoint:point) => {
-    //     let x1 = line1StartingPoint.x;
-    //     let y1 = line1StartingPoint.y;
-    //     let x2 = line1EndingPoint.x;
-    //     let y2 = line1EndingPoint.y;
-    //     let x3 = line2StartingPoint.x;
-    //     let y3 = line2StartingPoint.y;
-    //     let x4 = line2EndingPoint.x;
-    //     let y4 = line2EndingPoint.y;
-      
-    //     const incidentAngle           = Math.atan2(y2 - y1, x2 - x1) * (180 / Math.PI);
-    //     const wallAngle               = Math.atan2(y4 - y3, x4 - x3) * (180 / Math.PI);
-    //     const direction = (wallAngle - incidentAngle < 0) ? -1 : 1;
-    //     const normalizedIncidentAngle = (incidentAngle + 360) % 360;
-    //     const normalizedWallAngle     = (wallAngle + 360) % 360;
-    
-    //     const angleDiff  = normalizedWallAngle - normalizedIncidentAngle;
-    //     let reflectAngle = normalizedWallAngle + (direction * 180) - angleDiff;
-    //     reflectAngle     = (reflectAngle + 360) % 360;
-        
-    //     return reflectAngle;
-    // }
-    
-    const getReflectAngle = (light:ray, wall:boundary) => {
-        let x1 = light.startingPoint.x;
-        let y1 = light.startingPoint.y;
-        let x2 = light.endingPoint.x;
-        let y2 = light.endingPoint.y;
-        let x3 = wall.startingPoint.x;
-        let y3 = wall.startingPoint.y;
-        let x4 = wall.endingPoint.x;
-        let y4 = wall.endingPoint.y;
-
-        const incidentAngle           = Math.atan2(y2 - y1, x2 - x1) * (180 / Math.PI);
-        const wallAngle               = Math.atan2(y4 - y3, x4 - x3) * (180 / Math.PI);
-        const normalizedIncidentAngle = (incidentAngle + 360) % 360;
-        const normalizedWallAngle     = (wallAngle + 360) % 360;
-    
-        const quadrant:quadrant = getQuadrant(x1, y1, x2, y2);
-        const angleDiff  = normalizedWallAngle - normalizedIncidentAngle;
-        let reflectAngle = normalizedWallAngle + (180) - angleDiff;
-        reflectAngle     = (reflectAngle + 360) % 360;
-
-        if(quadrant == 1){
-            console.log(1);
-        }else if(quadrant == 2){
-            console.log(2);
-            if(reflectAngle < 180){
-                reflectAngle = 360 - reflectAngle;
-            }
-        }else if(quadrant == 3){
-            console.log(3);
-        }else if(quadrant == 4){
-            console.log(4);
-            if(reflectAngle > 180){
-                reflectAngle = 360 - reflectAngle;
-            }
-        }
-    
-        return reflectAngle;
-    }
-
-    const getQuadrant = (x1:number, y1:number, x2:number, y2:number) => {
-        //Light Relative To Wall
-        if(x1 > x2 && y1 < y2){         //Right Top
-            return 1;
-        }else if(x1 < x2 && y1 < y2){   //Left Top
-            return 2;
-        }else if(x1 < x2 && y1 > y2){   //Left Bottom
-            return 3;
-        }else if(x1 > x2 && y1 > y2){   //Right Bottom
-            return 4;
-        }else{
-            console.log("Error: getQuadrant()");
-            return 1;
-        }
-    }
-
-    //-----------------------EVERY RENDER-----------------------//
-    const refresh = () => {
-        clearScreen();
-            
-        for(let wall of boundaries){
-            wall.draw();
-        }
-        
-        //CREATING RAYS
-        let j = 0;
-
-        for(let i = 0; i < 360; i += lightDensity){     
-            rays.push(new ray(0, 0, i));
-            rays[j].update(mouseX, mouseY);
-            
-            for(let wall of boundaries){
-                const intersectionPoints = getIntersectionPoint(rays[j].startingPoint, rays[j].endingPoint, wall.startingPoint, wall.endingPoint);
-                if(intersectionPoints){
-                    const distanceToIntersection = getDistanceBetweenPoints(rays[j].startingPoint.x, rays[j].startingPoint.y, intersectionPoints.x, intersectionPoints.y);
-                    if(!rays[j].closestIntersection || rays[j].closestIntersection?.distance || 0 > distanceToIntersection){
-                        rays[j].closestIntersection = {x: intersectionPoints.x, y: intersectionPoints.y, distance: distanceToIntersection, wall: wall};
-                    }
-                }
-            }
-            
-            if(rays[j].closestIntersection){
-                const light = rays[j];
-                light.drawIntersect(light.closestIntersection?.x || 0, light.closestIntersection?.y || 0);
-                let reflectedLineThickness = light.thickness * .7;
-                reflectedLineThickness = Number(reflectedLineThickness.toFixed(2));
-
-                if(reflectedLineThickness > .05){
-                    reflectingRays.push(new ray(light.closestIntersection?.x || 0, light.closestIntersection?.y || 0, getReflectAngle(light, light.closestIntersection?.wall || new boundary(0, 0, 0, 0)), reflectedLineThickness, true));
-                }
-            }else{
-                rays[j].draw();
-            }
-            
-            j++;
-        }
-
-        //CREATING REFLECTING RAYS
-        for(let i = 0; i < reflectingRays.length; i++){
-            reflectingRays[i].update(mouseX, mouseY);
-            for(let wall of boundaries){
-                const intersectionPoints = getIntersectionPoint(reflectingRays[i].startingPoint, reflectingRays[i].endingPoint, wall.startingPoint, wall.endingPoint);
-                if(intersectionPoints){
-                    const distanceToIntersection = getDistanceBetweenPoints(reflectingRays[i].startingPoint.x, reflectingRays[i].startingPoint.y, intersectionPoints.x, intersectionPoints.y);
-                    if(!reflectingRays[i].closestIntersection || reflectingRays[i].closestIntersection?.distance || 0 > distanceToIntersection){
-                        reflectingRays[i].closestIntersection = {x: intersectionPoints.x, y: intersectionPoints.y, distance: distanceToIntersection, wall: wall};
-                    }
-                }
-            }
-                        
-            if(reflectingRays[i].closestIntersection){
-                const light = reflectingRays[i];
-                light.drawIntersect(light.closestIntersection?.x || 0, light.closestIntersection?.y || 0);
-                let reflectedLineThickness = light.thickness * .7;
-                reflectedLineThickness = Number(reflectedLineThickness.toFixed(2));
-
-                //To Prevent Infinite Reflections
-                let xDislocation = 0;
-                let yDislocation = 0;
-
-                if(light.closestIntersection?.x && light.startingPoint.x < light.closestIntersection?.x){
-                    xDislocation = -6;
-                }else{
-                    xDislocation = 6;
-                }
-
-                if(light.closestIntersection?.y && light.startingPoint.y < light.closestIntersection?.y){
-                    yDislocation = -2;
-                }else{
-                    yDislocation = 2;
-                }
-
-                if(reflectedLineThickness > .05){
-                    reflectingRays.push(new ray(light.closestIntersection?.x || 0 + xDislocation, light.closestIntersection?.y || 0 + yDislocation, getReflectAngle(light, light.closestIntersection?.wall || new boundary(0, 0, 0, 0)), reflectedLineThickness, true));
-                }
-            }else{
-                reflectingRays[i].draw();
-            }
-        }
-    }
-
-    //-----------------------GET DISTANCE BETWEEN POINTS-----------------------//
-    const getDistanceBetweenPoints = (x1:number, y1:number, x2:number, y2:number) => {
-        return Math.sqrt(Math.pow(x2 - x1, 2) + Math.pow(y2 - y1, 2));
-    }
-
-    //-----------------------SET MOUSE POSITION-----------------------//
-    const setMousePosition = (e:React.MouseEvent<HTMLCanvasElement>) => {
-        mouseX = e.clientX;
-        mouseY = e.clientY;
-        refresh();
-    }
-
-    //-----------------------MOUSE (DENSITY) EVENTS-----------------------//
-    let densityInterval: any;
-
-    const mouseDown = () => {
-        clearInterval(densityInterval);
-        densityInterval = setInterval(() => {
-            if(lightDensity >= maxDensity){
-                lightDensity -= 0.1;
-                refresh();
-            }else{
-                clearInterval(densityInterval);
-            }
-        }, 20);
-    }
-
-    const mouseUp = () => {
-        clearInterval(densityInterval);
-        densityInterval = setInterval(() => {
-            if(lightDensity <= defaultDensity){
-                lightDensity += 0.1;
-                refresh();
-            }else{
-                clearInterval(densityInterval);
-            }
-        }, 20);
-    }
-    
-    //--------------KEYBOARD (RANDOM WALL GENERATION) EVENTS--------------//
-    let isKeyDownHandled = false;
-    const spaceBarDown = (e:KeyboardEvent) => {
-        if (e.key == " " || e.code == "Space" || e.keyCode == 32){
-            if(isKeyDownHandled) return;
-            clearScreen();
-            boundaries = [];
-
-            //Original Boundaries Generating Function
-            // for(let i = 0; i < 2 ; i++){
-            //     boundaries.push(new boundary(Math.random() * window.innerWidth, Math.random() * window.innerHeight, Math.random() * window.innerWidth, Math.random() * window.innerHeight));
-            // }
-
-            //Currently For Production
-            const boundaryCount = Math.floor(Math.random() * 4) + 1;
-            for(let i = 0; i < boundaryCount ; i++){
-                const x = Math.random() * window.innerWidth;
-                const y = Math.random() * window.innerHeight;
-
-                boundaries.push(new boundary(x, y, x + Math.random() * 200, y + Math.random() * 600));
-            }
-
-            refresh();
-            isKeyDownHandled = true;
-        }
-    }
-
-    const spaceBarUp = (e:KeyboardEvent) => {
-        if (e.key == " " || e.code == "Space" || e.keyCode == 32){
-            isKeyDownHandled = false;
-        }
+    const setStep = (step: number) => {
+        engineRef.current?.setStep(step);
     }
 
     return (
         <>
-            <canvas id = "canvas" width = {window.innerWidth} height = {window.innerHeight} onMouseMove = {setMousePosition} onMouseDown = {mouseDown} onMouseUp = {mouseUp}></canvas>
-            <div className = "infoBox">
-                <h1>2D Ray Casting <span>- by <a href = "https://github.com/AtakanYigit/TypescriptRayCasting">Atakan Yiğit Çengeloğlu</a></span></h1>
-                <div className = "infos">
-                    <p>Hold Mouse Button to Increase Density</p>
-                    <p>Press Space to Generate Random Map</p>
+            <canvas id = "canvas" ref = {canvasRef}></canvas>
+            {isTouchUI ? (
+                <>
+                    <IntensitySlider initialStep = {engineRef.current?.getStep() ?? DEFAULT_STEP} onChange = {setStep}/>
+                    <div className = "touchDock">
+                        <div className = {`touchInfo${hintsOpen ? " is-open" : ""}`}>
+                            <div className = "touchInfo__card" id = "touch-hints" aria-hidden = {!hintsOpen}>
+                                <div className = "touchInfo__cardInner">
+                                    <div className = "touchInfo__hints">
+                                        <p>Drag to move the light</p>
+                                        <p>Slide for more rays</p>
+                                        <p>Tap New map for random walls</p>
+                                        <a className = "touchInfo__credit" href = {GITHUB_URL} tabIndex = {hintsOpen ? 0 : -1}>by Atakan Yiğit Çengeloğlu</a>
+                                    </div>
+                                </div>
+                            </div>
+                            <button className = "touchInfo__toggle" type = "button" aria-expanded = {hintsOpen} aria-controls = "touch-hints" onClick = {() => setHintsOpen((open) => !open)}>
+                                2D Ray Casting
+                                <ChevronIcon/>
+                            </button>
+                        </div>
+                        <button className = "newMapButton" type = "button" onClick = {newMap}>
+                            <ShuffleIcon/>
+                            New map
+                        </button>
+                    </div>
+                </>
+            ) : (
+                <div className = "infoBox">
+                    <h1>2D Ray Casting <span>- by <a href = {GITHUB_URL}>Atakan Yiğit Çengeloğlu</a></span></h1>
+                    <div className = "infos">
+                        <p>Hold Mouse Button to Increase Density</p>
+                        <p>Press Space to Generate Random Map</p>
+                    </div>
                 </div>
-            </div>
+            )}
         </>
     );
 }

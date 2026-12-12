@@ -39,10 +39,23 @@ html, body, div, span, object, iframe, figure, h1, h2, h3, h4, h5, h6, p, blockq
     text-size-adjust:       none;
 }
 
+/* No pull-to-refresh, text selection or long-press callouts: the whole page is the simulation */
+html, body{
+    overscroll-behavior:    none;
+    -webkit-user-select:    none;
+            user-select:    none;
+    -webkit-touch-callout:  none;
+}
+
+/* Fixed to the viewport: its pixel buffer is scaled for high-DPI screens, so the
+   buffer size must never set its CSS size. No scrolling or zooming on it either. */
 canvas{
     display:                block;
+    position:               fixed;
+    inset:                  0;
     width:                  100%;
     height:                 100%;
+    touch-action:           none;
 }
 
 .infoBox{
@@ -120,4 +133,231 @@ canvas{
 
 .infoBox:hover .infos{
     box-shadow:             0 0 8px 4px rgba(0,0,0,0.16);
+}
+/* ==========================================================================
+   Touch screens: the intensity slider on the right, the info box and the
+   New map button along the bottom. Same black and white boxes as desktop.
+   ========================================================================== */
+
+button{
+    margin:                 0;
+    font:                   inherit;
+    color:                  inherit;
+    cursor:                 pointer;
+    touch-action:           manipulation;
+}
+
+.touchDock{
+    position:               fixed;
+    left:                   16px;
+    left:                   calc(16px + env(safe-area-inset-left, 0px));
+    right:                  16px;
+    right:                  calc(16px + env(safe-area-inset-right, 0px));
+    bottom:                 16px;
+    bottom:                 calc(16px + env(safe-area-inset-bottom, 0px));
+    display:                flex;
+    align-items:            flex-end;
+    justify-content:        space-between;
+    gap:                    8px;
+    font-family:            "Poppins", sans-serif;
+    /* The gap between the box and the button still reaches the canvas */
+    pointer-events:         none;
+}
+
+.touchDock > *{
+    pointer-events:         auto;
+}
+
+/* The card opens upward from the title, so the title stays under the thumb */
+.touchInfo{
+    display:                flex;
+    flex-direction:         column;
+    min-width:              0;
+    max-width:              280px;
+}
+
+.touchInfo__card{
+    position:               relative;
+    z-index:                1;      /* Above the title button's shadow */
+    display:                grid;
+    grid-template-rows:     0fr;
+    opacity:                0;
+    transition:             grid-template-rows 0.25s ease, opacity 0.2s ease;
+}
+
+.touchInfo.is-open .touchInfo__card{
+    grid-template-rows:     1fr;
+    opacity:                1;
+}
+
+.touchInfo__cardInner{
+    min-height:             0;
+    overflow:               hidden;
+}
+
+.touchInfo__hints{
+    display:                flex;
+    flex-direction:         column;
+    gap:                    4px;
+    margin-bottom:          4px;
+    padding:                14px 12px;
+    border-radius:          4px;
+    color:                  black;
+    background-color:       white;
+    font-size:              0.95rem;
+    line-height:            1.35;
+}
+
+.touchInfo__credit{
+    margin-top:             6px;
+    padding-top:            8px;
+    border-top:             1px solid #E4E4E4;
+    color:                  #555;
+    font-size:              0.8rem;
+    text-decoration:        none;
+}
+
+.touchInfo__toggle,
+.newMapButton{
+    display:                flex;
+    align-items:            center;
+    gap:                    8px;
+    min-height:             48px;
+    padding:                0 14px;
+    border:                 0;
+    border-radius:          4px;
+    font-size:              1rem;
+    box-shadow:             0 0 16px 4px rgba(0,0,0,0.32);
+    transition:             transform 0.12s ease, background-color 0.12s ease;
+}
+
+.touchInfo__toggle{
+    align-self:             flex-start;
+    color:                  white;
+    background-color:       black;
+    font-weight:            700;
+}
+
+.touchInfo__chevron{
+    transition:             transform 0.25s ease;
+}
+
+.touchInfo.is-open .touchInfo__chevron{
+    transform:              rotate(180deg);
+}
+
+.newMapButton{
+    flex:                   none;
+    padding:                0 16px;
+    color:                  black;
+    background-color:       white;
+    font-weight:            500;
+}
+
+.touchInfo__toggle:active,
+.newMapButton:active{
+    transform:              scale(0.96);
+}
+
+.newMapButton:active{
+    background-color:       #E4E4E4;
+}
+
+/* Intensity slider: 48px wide to touch, a 4px track to see. On a dark box so
+   it stays readable over a screen full of white rays. */
+.intensity{
+    position:               fixed;
+    right:                  8px;
+    right:                  calc(8px + env(safe-area-inset-right, 0px));
+    top:                    50%;
+    transform:              translateY(-50%);
+    width:                  48px;
+    height:                 min(40vh, 280px);
+    height:                 min(40dvh, 280px);
+    padding:                10px 0;
+    display:                flex;
+    flex-direction:         column;
+    align-items:            center;
+    gap:                    18px;   /* Room for the knob at either end of the track */
+    border-radius:          4px;
+    color:                  white;
+    background-color:       rgba(0,0,0,0.7);
+    box-shadow:             0 0 16px 4px rgba(0,0,0,0.32);
+    -webkit-backdrop-filter:blur(6px);
+            backdrop-filter:blur(6px);
+    touch-action:           none;
+    outline:                none;
+}
+
+.intensity__icon{
+    flex:                   none;
+}
+
+.intensity__track{
+    position:               relative;
+    flex:                   1;
+    width:                  4px;
+    border-radius:          2px;
+    background-color:       rgba(255,255,255,0.25);
+}
+
+.intensity:focus-visible .intensity__track{
+    box-shadow:             0 0 0 2px rgba(255,255,255,0.5);
+}
+
+.intensity__fill{
+    position:               absolute;
+    left:                   0;
+    right:                  0;
+    bottom:                 0;
+    border-radius:          2px;
+    background-color:       white;
+}
+
+.intensity__knob{
+    position:               absolute;
+    left:                   50%;
+    width:                  22px;
+    height:                 22px;
+    margin:                 0 0 -11px -11px;
+    border-radius:          50%;
+    background-color:       white;
+    box-shadow:             0 0 0 4px rgba(0,0,0,0.55), 0 0 12px 2px rgba(255,255,255,0.35);
+    transition:             transform 0.15s ease;
+}
+
+.intensity.is-active .intensity__knob{
+    transform:              scale(1.15);
+}
+
+/* Ray count beside the knob while it's dragged, fading shortly after */
+.intensity__bubble{
+    position:               absolute;
+    right:                  calc(100% + 14px);
+    top:                    50%;
+    transform:              translateY(-50%);
+    padding:                6px 10px;
+    border-radius:          4px;
+    white-space:            nowrap;
+    color:                  black;
+    background-color:       white;
+    font-family:            "Poppins", sans-serif;
+    font-size:              0.85rem;
+    font-weight:            500;
+    box-shadow:             0 0 16px 4px rgba(0,0,0,0.32);
+    opacity:                0;
+    transition:             opacity 0.3s ease 0.6s;
+    pointer-events:         none;
+}
+
+.intensity.is-active .intensity__bubble,
+.intensity:focus-visible .intensity__bubble{
+    opacity:                1;
+    transition-delay:       0s;
+}
+
+@media (prefers-reduced-motion: reduce){
+    .touchInfo__card, .touchInfo__chevron, .intensity__knob, .intensity__bubble{
+        transition:         none;
+    }
 }
