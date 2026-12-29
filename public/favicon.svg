@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- A light casting rays: the wall stops three of them and leaves a shadow behind it -->
+  <clipPath id="tile"><rect width="32" height="32" rx="7"/></clipPath>
+  <g clip-path="url(#tile)">
+    <rect width="32" height="32" fill="#161616"/>
+    <path d="M11 15L22 15M11 15L22 8.65M11 15L27 -12.71M11 15L11 -17M11 15L-5 -12.71M11 15L-16.71 -1M11 15L-21 15M11 15L-16.71 31M11 15L-5 42.71M11 15L11 47M11 15L27 42.71M11 15L22 21.35" stroke="#fff" stroke-width="1.6"/>
+    <circle cx="11" cy="15" r="3.5" fill="#fff"/>
+    <rect x="22" y="4" width="4" height="22" fill="#fff"/>
+  </g>
+</svg>
